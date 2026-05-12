@@ -1,0 +1,88 @@
+{
+  "name": "Arsip Sipil - Civil Calculator",
+  "short_name": "Arsip Sipil",
+  "description": "Aplikasi profesional untuk menghitung kebutuhan material sipil: begel, kolom, beton, bekisting, bata, cat, pondasi, baja ringan, dan genteng.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f0f23",
+  "theme_color": "#0f0f23",
+  "lang": "id",
+  "dir": "ltr",
+  "scope": "/",
+  "categories": ["utilities", "productivity", "business"],
+  "screenshots": [],
+  "icons": [
+    {
+      "src": "icons/icon-72.png",
+      "sizes": "72x72",
+      "type": "image/png",
+      "purpose": "maskable any"
+    },
+    {
+      "src": "icons/icon-96.png",
+      "sizes": "96x96",
+      "type": "image/png",
+      "purpose": "maskable any"
+    },
+    {
+      "src": "icons/icon-128.png",
+      "sizes": "128x128",
+      "type": "image/png",
+      "purpose": "maskable any"
+    },
+    {
+      "src": "icons/icon-144.png",
+      "sizes": "144x144",
+      "type": "image/png",
+      "purpose": "maskable any"
+    },
+    {
+      "src": "icons/icon-152.png",
+      "sizes": "152x152",
+      "type": "image/png",
+      "purpose": "maskable any"
+    },
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable any"
+    },
+    {
+      "src": "icons/icon-384.png",
+      "sizes": "384x384",
+      "type": "image/png",
+      "purpose": "maskable any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Hitung Begel",
+      "short_name": "Begel",
+      "description": "Hitung kebutuhan begel/sengkang",
+      "url": "/?page=calc-begel",
+      "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96" }]
+    },
+    {
+      "name": "Hitung Beton",
+      "short_name": "Beton",
+      "description": "Hitung volume beton",
+      "url": "/?page=calc-beton",
+      "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96" }]
+    },
+    {
+      "name": "Hitung Bata",
+      "short_name": "Bata",
+      "description": "Hitung kebutuhan batu bata",
+      "url": "/?page=calc-bata",
+      "icons": [{ "src": "icons/icon-96.png", "sizes": "96x96" }]
+    }
+  ]
+}
