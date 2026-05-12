@@ -16,7 +16,12 @@ function initializeSpreadsheet() {
   Logger.log('🚀 Memulai inisialisasi Arsip Sipil Spreadsheet...');
 
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-  ss.setSpreadsheetName('Arsip Sipil Database');
+  // Rename spreadsheet (rename hanya support via getActiveSpreadsheet, gunakan try/catch)
+  try {
+    ss.rename('Arsip Sipil Database');
+  } catch (e) {
+    Logger.log('  ⚠️  Tidak dapat mengubah nama spreadsheet: ' + e.message);
+  }
 
   // ── 1. USERS ──────────────────────────────────────────────
   const usersSheet = getOrCreateSheet(ss, 'Users');
