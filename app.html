@@ -1,0 +1,1565 @@
+<script>
+// ============================================================
+// ARSIP SIPIL — Civil Engineering Calculator
+// Google Apps Script PWA · Dark Mode
+// app.html — Main JavaScript Module
+// ============================================================
+
+// ============================================================
+// SECTION 1: CONFIG & STATE
+// ============================================================
+
+/** GAS deployment URL injected at serve-time */
+const GAS_URL = '<?= ScriptApp.getService().getUrl() ?>';
+
+/** Global application state */
+const APP_STATE = {
+  user: null,
+  token: null,
+  activeProject: null,
+  currentPage: 'dashboard'
+};
+
+/** Besi (rebar) diameter options in mm */
+const BESI_DIAMETERS = [8, 10, 12, 13, 16, 19, 22];
+
+// ============================================================
+// SECTION 2: API HELPER
+// ============================================================
+
+/**
+ * Send a POST request to the GAS backend.
+ * Shows/hides a full-screen loading overlay automatically.
+ * @param {string} action - The action name to call on the server.
+ * @param {Object} [data={}] - Payload to send alongside the action.
+ * @returns {Promise<Object>} Parsed JSON response from the server.
+ */
+async function api(action, data = {}) {
+  const overlay = document.getElementById('loading-overlay');
+  if (overlay) overlay.classList.remove('hidden');
+
+  try {
+    const response = await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ action, ...data })
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+
+    const result = await response.json();
+    return result;
+  } catch (err) {
+    showToast(err.message || 'Gagal terhubung ke server.', 'error', 'Kesalahan Jaringan');
+    return { success: false, error: err.message };
+  } finally {
+    if (overlay) overlay.classList.add('hidden');
+  }
+}
+
+// ============================================================
+// SECTION 3: SPLASH SCREEN & INIT
+// ============================================================
+
+/**
+ * On DOM ready: show splash for 2.5 s, then restore session or show auth.
+ */
+document.addEventListener('DOMContentLoaded', () => {
+  const splash = document.getElementById('splash-screen');
+  if (splash) splash.classList.remove('hidden');
+
+  setTimeout(async () => {
+    if (splash) splash.classList.add('hidden');
+
+    const savedToken = localStorage.getItem('arsip_token');
+    const savedUser  = localStorage.getItem('arsip_user');
+
+    if (savedToken) {
+      const res = await api('get_dashboard', { token: savedToken });
+      if (res && res.success) {
+        const user = savedUser ? JSON.parse(savedUser) : res.user;
+        initApp(user, savedToken);
+      } else {
+        // Token expired or invalid — clear storage and show auth
+        localStorage.removeItem('arsip_token');
+        localStorage.removeItem('arsip_user');
+        showAuthOverlay();
+      }
+    } else {
+      showAuthOverlay();
+    }
+  }, 2500);
+});
+
+/** Show the authentication overlay and hide the main app. */
+function showAuthOverlay() {
+  const authEl = document.getElementById('auth-overlay');
+  const appEl  = document.getElementById('app');
+  if (authEl) authEl.classList.remove('hidden');
+  if (appEl)  appEl.classList.add('hidden');
+}
+
+
+// ============================================================
+// SECTION 4: AUTH FUNCTIONS
+// ============================================================
+
+/**
+ * Handle login form submission.
+ * Reads credentials from #login-username and #login-password.
+ */
+async function handleLogin() {
+  const username = document.getElementById('login-username')?.value.trim();
+  const password = document.getElementById('login-password')?.value;
+
+  if (!username) { showToast('Username tidak boleh kosong.', 'error', 'Validasi'); return; }
+  if (!password) { showToast('Password tidak boleh kosong.', 'error', 'Validasi'); return; }
+
+  const res = await api('login', { username, password });
+
+  if (res && res.success) {
+    const { token, user } = res;
+    localStorage.setItem('arsip_token', token);
+    localStorage.setItem('arsip_user', JSON.stringify(user));
+    APP_STATE.token = token;
+    APP_STATE.user  = user;
+
+    // Clear input fields
+    document.getElementById('login-username').value = '';
+    document.getElementById('login-password').value = '';
+
+    initApp(user, token);
+    showToast(`Selamat datang, ${user.username}!`, 'success', 'Login Berhasil');
+  } else {
+    showToast(res?.error || 'Username atau password salah.', 'error', 'Login Gagal');
+  }
+}
+
+/**
+ * Handle register form submission.
+ * Validates all fields before calling the API.
+ */
+async function handleRegister() {
+  const username  = document.getElementById('reg-username')?.value.trim();
+  const email     = document.getElementById('reg-email')?.value.trim();
+  const password  = document.getElementById('reg-password')?.value;
+  const confirm   = document.getElementById('reg-confirm')?.value;
+
+  if (!username)              { showToast('Username tidak boleh kosong.', 'error', 'Validasi'); return; }
+  if (username.length < 3)    { showToast('Username minimal 3 karakter.', 'error', 'Validasi'); return; }
+  if (!email || !email.includes('@')) { showToast('Email tidak valid.', 'error', 'Validasi'); return; }
+  if (!password)              { showToast('Password tidak boleh kosong.', 'error', 'Validasi'); return; }
+  if (password.length < 6)    { showToast('Password minimal 6 karakter.', 'error', 'Validasi'); return; }
+  if (password !== confirm)   { showToast('Konfirmasi password tidak cocok.', 'error', 'Validasi'); return; }
+
+  const res = await api('register', { username, email, password });
+
+  if (res && res.success) {
+    showToast('Registrasi berhasil! Silakan login.', 'success', 'Registrasi');
+    switchAuth('login');
+  } else {
+    showToast(res?.error || 'Registrasi gagal.', 'error', 'Registrasi Gagal');
+  }
+}
+
+/**
+ * Log out the current user: clear session and return to auth screen.
+ */
+async function handleLogout() {
+  if (APP_STATE.token) {
+    await api('logout', { token: APP_STATE.token });
+  }
+
+  // Clear all session data
+  localStorage.removeItem('arsip_token');
+  localStorage.removeItem('arsip_user');
+  APP_STATE.user          = null;
+  APP_STATE.token         = null;
+  APP_STATE.activeProject = null;
+  APP_STATE.currentPage   = 'dashboard';
+
+  showAuthOverlay();
+  showToast('Anda telah keluar.', 'info', 'Logout');
+}
+
+/**
+ * Toggle between login and register panels.
+ * @param {'login'|'register'} type
+ */
+function switchAuth(type) {
+  const loginPanel    = document.getElementById('login-panel');
+  const registerPanel = document.getElementById('register-panel');
+  if (!loginPanel || !registerPanel) return;
+
+  if (type === 'login') {
+    loginPanel.classList.remove('hidden');
+    registerPanel.classList.add('hidden');
+  } else {
+    loginPanel.classList.add('hidden');
+    registerPanel.classList.remove('hidden');
+  }
+}
+
+/**
+ * Toggle password visibility for a given input by its ID.
+ * @param {string} inputId - The ID of the password input element.
+ */
+function togglePassword(inputId) {
+  const input = document.getElementById(inputId);
+  const icon  = document.getElementById(inputId + '-eye');
+  if (!input) return;
+
+  if (input.type === 'password') {
+    input.type = 'text';
+    if (icon) icon.innerHTML = '&#128065;&#65039;'; // eye-slash emoji substitute
+  } else {
+    input.type = 'password';
+    if (icon) icon.innerHTML = '&#128065;'; // eye emoji
+  }
+}
+
+
+// ============================================================
+// SECTION 5: APP INIT
+// ============================================================
+
+/**
+ * Bootstrap the main application after successful authentication.
+ * @param {Object} user  - User object from the server (username, role, etc.)
+ * @param {string} token - Session token.
+ */
+async function initApp(user, token) {
+  APP_STATE.user  = user;
+  APP_STATE.token = token;
+
+  // --- Navbar user info ---
+  const initialsEl = document.getElementById('user-initials');
+  const usernameEl = document.getElementById('um-username');
+  const roleEl     = document.getElementById('um-role');
+
+  if (initialsEl) {
+    const initials = (user.username || 'U')
+      .split(' ')
+      .map(w => w[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 2);
+    initialsEl.textContent = initials;
+  }
+
+  if (usernameEl) usernameEl.textContent = user.username || '—';
+  if (roleEl) {
+    roleEl.textContent = user.role === 'admin' ? 'Administrator' : 'User';
+    roleEl.className   = 'role-badge ' + (user.role === 'admin' ? 'badge-admin' : 'badge-user');
+  }
+
+  // --- Admin-only menu items ---
+  document.querySelectorAll('.admin-only').forEach(el => {
+    el.style.display = user.role === 'admin' ? '' : 'none';
+  });
+
+  // --- Show app, hide auth ---
+  const authEl = document.getElementById('auth-overlay');
+  const appEl  = document.getElementById('app');
+  if (authEl) authEl.classList.add('hidden');
+  if (appEl)  appEl.classList.remove('hidden');
+
+  // --- Load initial data ---
+  await loadDashboard();
+  await loadProjectsDropdown();
+
+  // Navigate to dashboard
+  navigateTo('dashboard');
+}
+
+/**
+ * Populate the top-bar project selector dropdown.
+ */
+async function loadProjectsDropdown() {
+  const res = await api('get_projects', { token: APP_STATE.token });
+  if (!res || !res.success) return;
+
+  const select = document.getElementById('active-project-select');
+  if (!select) return;
+
+  select.innerHTML = '<option value="">— Pilih Proyek —</option>';
+  (res.projects || []).forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name;
+    if (APP_STATE.activeProject === p.id) opt.selected = true;
+    select.appendChild(opt);
+  });
+}
+
+
+// ============================================================
+// SECTION 6: NAVIGATION
+// ============================================================
+
+/** Tracks which calculator pages have been rendered already. */
+const _renderedCalcPages = new Set();
+
+/**
+ * Navigate to a named page, update nav state, and load page data.
+ * @param {string} page - Page identifier (e.g. 'dashboard', 'calc-begel').
+ */
+async function navigateTo(page) {
+  APP_STATE.currentPage = page;
+
+  // Hide all pages
+  document.querySelectorAll('.page').forEach(el => el.classList.add('hidden'));
+
+  // Show target page
+  const target = document.getElementById('page-' + page);
+  if (target) {
+    target.classList.remove('hidden');
+  }
+
+  // Update nav items
+  document.querySelectorAll('.nav-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.page === page);
+  });
+
+  // Render calculator page lazily
+  const calcPages = [
+    'calc-begel','calc-kolom','calc-beton','calc-bekisting',
+    'calc-bata','calc-cat','calc-pondasi','calc-baja','calc-genteng'
+  ];
+  if (calcPages.includes(page) && !_renderedCalcPages.has(page)) {
+    renderCalcPage(page);
+    _renderedCalcPages.add(page);
+  }
+
+  // Load page-specific data
+  switch (page) {
+    case 'projects':   await loadProjects();   break;
+    case 'inventory':  await loadInventory();  break;
+    case 'reports':    await loadReport('month', null); break;
+    case 'users':      await loadUsers();      break;
+    default: break;
+  }
+
+  // Close sidebar on mobile after navigation
+  const sidebar = document.getElementById('sidebar');
+  if (sidebar && window.innerWidth < 768) {
+    sidebar.classList.add('collapsed');
+    const backdrop = document.getElementById('sidebar-backdrop');
+    if (backdrop) backdrop.classList.add('hidden');
+  }
+}
+
+// ------------------------------------------------------------------
+// CALCULATOR PAGE RENDERER
+// ------------------------------------------------------------------
+
+/**
+ * Build and inject HTML for each calculator page.
+ * @param {string} page - Calculator page ID.
+ */
+function renderCalcPage(page) {
+  const container = document.getElementById('page-' + page);
+  if (!container) return;
+
+  /** Helper: build a diameter dropdown */
+  function besiSelect(name, id) {
+    const opts = BESI_DIAMETERS.map(d =>
+      `<option value="${d}">${d} mm</option>`
+    ).join('');
+    return `<select id="${id}" name="${name}" class="form-input">${opts}</select>`;
+  }
+
+  /** Helper: build a generic select */
+  function buildSelect(id, options) {
+    const opts = options.map(([v, l]) =>
+      `<option value="${v}">${l}</option>`
+    ).join('');
+    return `<select id="${id}" class="form-input">${opts}</select>`;
+  }
+
+  /** Helper: wrap label + input into a form-group */
+  function row(label, inputHtml, note = '') {
+    return `
+      <div class="form-group">
+        <label class="form-label">${label}</label>
+        ${inputHtml}
+        ${note ? `<small class="form-note">${note}</small>` : ''}
+      </div>`;
+  }
+
+  /** Helper: standard input */
+  function inp(id, type = 'number', placeholder = '', step = '0.01') {
+    return `<input id="${id}" type="${type}" class="form-input"
+              placeholder="${placeholder}" step="${step}" min="0">`;
+  }
+
+  /** Shared layout wrapper */
+  function calcLayout(title, icon, formInner, submitFn, resetFn) {
+    return `
+      <div class="page-header">
+        <h2 class="page-title">${icon} ${title}</h2>
+      </div>
+      <div class="calc-layout">
+        <div class="calc-form card">
+          <div class="card-body">
+            ${formInner}
+            <div class="btn-group mt-3">
+              <button class="btn btn-primary" onclick="${submitFn}()">
+                <span>&#128290;</span> Hitung
+              </button>
+              <button class="btn btn-secondary" onclick="${resetFn}()">
+                <span>&#8635;</span> Reset
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="calc-result card" id="result-${page}">
+          <div class="card-body">
+            <div class="empty-state">
+              <div class="empty-icon">&#128290;</div>
+              <p>Isi formulir dan tekan <strong>Hitung</strong> untuk melihat hasil.</p>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  let html = '';
+
+  switch (page) {
+
+    // --- BEGEL (Stirrup) ---
+    case 'calc-begel':
+      html = calcLayout('Kebutuhan Begel', '&#128736;', `
+        ${row('Panjang Penampang (cm)', inp('begel-panjang_cm', 'number', '30'))}
+        ${row('Lebar Penampang (cm)',   inp('begel-lebar_cm',   'number', '30'))}
+        ${row('Diameter Besi Begel',    besiSelect('diameter_besi', 'begel-diameter'))}
+        ${row('Jarak Antar Begel (cm)', inp('begel-jarak_cm',   'number', '15'))}
+        ${row('Tinggi Kolom (cm)',      inp('begel-tinggi_cm',  'number', '300'))}
+        ${row('Jumlah Kolom',           inp('begel-jumlah_kolom','number','1','1'))}
+        ${row('Panjang Stok Besi (m)',  inp('begel-panjang_besi','number','12'))}
+      `, 'submitBegel', 'resetBegel');
+      break;
+
+    // --- KOLOM (Column reinforcement) ---
+    case 'calc-kolom':
+      html = calcLayout('Besi Tulangan Kolom', '&#127963;', `
+        ${row('Ukuran Kolom (cm × cm)',   inp('kolom-ukuran', 'number', '30'))}
+        ${row('Diameter Besi Utama',      besiSelect('diameter_besi', 'kolom-diameter'))}
+        ${row('Jumlah Besi per Kolom',    inp('kolom-jumlah_besi', 'number', '8', '1'))}
+        ${row('Tinggi Kolom (m)',         inp('kolom-tinggi_m', 'number', '3'))}
+        ${row('Jumlah Kolom',             inp('kolom-jumlah_kolom', 'number', '1', '1'))}
+        ${row('Panjang Stok Besi (m)',    inp('kolom-panjang_besi', 'number', '12'))}
+      `, 'submitKolom', 'resetKolom');
+      break;
+
+    // --- BETON (Concrete volume) ---
+    case 'calc-beton':
+      html = calcLayout('Volume Beton', '&#129521;', `
+        ${row('Tipe Elemen', buildSelect('beton-tipe', [['kolom','Kolom'],['balok','Balok'],['plat','Plat Lantai']]))}
+        ${row('Panjang (cm)', inp('beton-panjang', 'number', '300'))}
+        ${row('Lebar (cm)',   inp('beton-lebar',   'number', '30'))}
+        ${row('Tinggi / Tebal (cm)', inp('beton-tinggi', 'number', '30'))}
+        ${row('Jumlah', inp('beton-jumlah', 'number', '1', '1'))}
+      `, 'submitBeton', 'resetBeton');
+      break;
+
+    // --- BEKISTING (Formwork) ---
+    case 'calc-bekisting':
+      html = calcLayout('Luas Bekisting', '&#129529;', `
+        ${row('Tipe', buildSelect('bekisting-tipe', [['kolom','Kolom'],['balok','Balok']]))}
+        ${row('Panjang Elemen (m)', inp('bekisting-panjang', 'number', '3'))}
+        ${row('Jumlah Elemen',      inp('bekisting-jumlah',  'number', '1', '1'))}
+        <div id="bekisting-sisi-container">
+          <label class="form-label">Dimensi Sisi (cm)</label>
+          <div id="bekisting-sisi-rows">
+            <div class="sisi-row input-row" data-idx="0">
+              <input type="number" class="form-input sisi-input" placeholder="Lebar sisi 1" min="0" step="0.1">
+              <button class="btn btn-icon btn-danger" onclick="removeSisiRow(this)">&#10005;</button>
+            </div>
+          </div>
+          <button class="btn btn-outline btn-sm mt-1" onclick="addSisiRow()">&#43; Tambah Sisi</button>
+        </div>
+      `, 'submitBekisting', 'resetBekisting');
+      break;
+
+    // --- BATA (Brickwork) ---
+    case 'calc-bata':
+      html = calcLayout('Kebutuhan Bata', '&#129521;', `
+        ${row('Panjang Dinding (m)',    inp('bata-panjang', 'number', '5'))}
+        ${row('Tinggi Dinding (m)',     inp('bata-tinggi',  'number', '3'))}
+        ${row('Tebal Pasangan', buildSelect('bata-tebal', [
+            ['1/2','Pasangan ½ Bata (11 cm)'],
+            ['1',  'Pasangan 1 Bata (24 cm)']
+          ]))}
+        ${row('Jumlah Lubang (pintu/jendela)', inp('bata-jumlah_lubang','number','0','1'))}
+        ${row('Total Luas Lubang (m²)',        inp('bata-luas_lubang',  'number','0'))}
+      `, 'submitBata', 'resetBata');
+      break;
+
+    // --- CAT (Paint) ---
+    case 'calc-cat':
+      html = calcLayout('Kebutuhan Cat', '&#127912;', `
+        ${row('Panjang Dinding (m)',  inp('cat-panjang', 'number', '5'))}
+        ${row('Tinggi Dinding (m)',   inp('cat-tinggi',  'number', '3'))}
+        ${row('Jumlah Lapisan',       inp('cat-lapis',   'number', '2', '1'))}
+        ${row('Jenis Cat', buildSelect('cat-jenis', [
+            ['interior', 'Cat Interior'],
+            ['exterior', 'Cat Eksterior'],
+            ['dasar',    'Cat Dasar / Primer']
+          ]))}
+        ${row('Jumlah Lubang (pintu/jendela)', inp('cat-jumlah_lubang','number','0','1'))}
+        ${row('Total Luas Lubang (m²)',        inp('cat-luas_lubang',  'number','0'))}
+      `, 'submitCat', 'resetCat');
+      break;
+
+    // --- PONDASI (Foundation) ---
+    case 'calc-pondasi':
+      html = calcLayout('Volume Pondasi', '&#127959;', `
+        ${row('Tipe Pondasi', buildSelect('pondasi-tipe', [
+            ['menerus',   'Pondasi Menerus (Batu Kali)'],
+            ['tapak',     'Pondasi Tapak (Footplate)'],
+            ['sumuran',   'Pondasi Sumuran'],
+          ]))}
+        ${row('Lebar Atas (cm)',    inp('pondasi-lebar_atas',  'number', '40'))}
+        ${row('Lebar Bawah (cm)',   inp('pondasi-lebar_bawah', 'number', '80'))}
+        ${row('Tinggi / Kedalaman (cm)', inp('pondasi-tinggi', 'number', '60'))}
+        ${row('Panjang Total (m)',  inp('pondasi-panjang',     'number', '20'))}
+      `, 'submitPondasi', 'resetPondasi');
+      break;
+
+    // --- BAJA (Roof truss / steel) ---
+    case 'calc-baja':
+      html = calcLayout('Rangka Atap Baja Ringan', '&#127968;', `
+        ${row('Panjang Bangunan (m)',     inp('baja-panjang',       'number', '10'))}
+        ${row('Lebar Bangunan (m)',       inp('baja-lebar',         'number', '8'))}
+        ${row('Sudut Atap (°)',           inp('baja-sudut',         'number', '30', '1'))}
+        ${row('Jarak Antar Kuda-kuda (m)',inp('baja-jarak_kk',     'number', '1.2'))}
+        ${row('Jenis Genteng', buildSelect('baja-genteng', [
+            ['tanah_liat','Genteng Tanah Liat (± 25 kg/m²)'],
+            ['beton',     'Genteng Beton (± 40 kg/m²)'],
+            ['metal',     'Genteng Metal (± 5 kg/m²)'],
+          ]))}
+      `, 'submitBaja', 'resetBaja');
+      break;
+
+    // --- GENTENG (Roof tiles) ---
+    case 'calc-genteng':
+      html = calcLayout('Kebutuhan Genteng', '&#127968;', `
+        ${row('Panjang Bidang Atap (m)',  inp('genteng-panjang', 'number', '10'))}
+        ${row('Lebar Bidang Atap (m)',    inp('genteng-lebar',   'number', '4'))}
+        ${row('Sudut Atap (°)',           inp('genteng-sudut',   'number', '30', '1'))}
+        ${row('Jenis Genteng', buildSelect('genteng-jenis', [
+            ['tanah_liat','Genteng Tanah Liat (~25 bh/m²)'],
+            ['beton',     'Genteng Beton (~10 bh/m²)'],
+            ['metal',     'Genteng Metal (~8 lbr/m²)'],
+          ]))}
+        ${row('Jumlah Sisi Atap',         inp('genteng-sisi', 'number', '2', '1'))}
+      `, 'submitGenteng', 'resetGenteng');
+      break;
+
+    default:
+      container.innerHTML = `<p class="text-muted">Halaman tidak ditemukan.</p>`;
+      return;
+  }
+
+  container.innerHTML = html;
+}
+
+// --- Bekisting dynamic sisi rows ---
+
+/** Add a new dimension input row for bekisting. */
+function addSisiRow() {
+  const container = document.getElementById('bekisting-sisi-rows');
+  if (!container) return;
+  const idx = container.children.length;
+  const div = document.createElement('div');
+  div.className = 'sisi-row input-row';
+  div.dataset.idx = idx;
+  div.innerHTML = `
+    <input type="number" class="form-input sisi-input" placeholder="Lebar sisi ${idx + 1}" min="0" step="0.1">
+    <button class="btn btn-icon btn-danger" onclick="removeSisiRow(this)">&#10005;</button>`;
+  container.appendChild(div);
+}
+
+/** Remove a sisi row. */
+function removeSisiRow(btn) {
+  const row = btn.closest('.sisi-row');
+  if (row) row.remove();
+}
+
+
+// ============================================================
+// SECTION 7: CALCULATOR SUBMIT & RESULT FUNCTIONS
+// ============================================================
+
+/**
+ * Render calculation results into the right-side result panel.
+ * @param {string} containerId - ID of the result container element.
+ * @param {Object} data        - Response data from the server.
+ * @param {string} type        - Calculator type label (used in heading).
+ */
+function showCalcResult(containerId, data, type) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+
+  if (!data || !data.success) {
+    container.innerHTML = `
+      <div class="card-body">
+        <div class="alert alert-error">
+          <strong>Gagal:</strong> ${data?.error || 'Terjadi kesalahan.'}
+        </div>
+      </div>`;
+    return;
+  }
+
+  const items    = data.items    || [];
+  const main     = data.main     || {};
+  const rincian  = data.rincian  || '';
+  const formula  = data.formula  || '';
+
+  const itemsHtml = items.map(item => `
+    <div class="result-item">
+      <span class="result-label">${item.label}</span>
+      <span class="result-value">${item.value}</span>
+    </div>`).join('');
+
+  container.innerHTML = `
+    <div class="card-body">
+      <h3 class="result-title">Hasil Perhitungan ${type}</h3>
+      ${main.label ? `
+        <div class="result-highlight">
+          <div class="highlight-label">${main.label}</div>
+          <div class="highlight-value">${main.value}</div>
+          ${main.unit ? `<div class="highlight-unit">${main.unit}</div>` : ''}
+        </div>` : ''}
+      <div class="result-items">${itemsHtml}</div>
+      ${rincian || formula ? `
+        <div class="formula-box">
+          <div class="formula-title">&#128220; Rincian Formula</div>
+          <pre class="formula-text">${rincian || formula}</pre>
+        </div>` : ''}
+      <div class="btn-group mt-3">
+        <button class="btn btn-outline" onclick="printResult()">
+          &#128424; Cetak
+        </button>
+      </div>
+    </div>`;
+}
+
+// ---- Individual submit / reset functions ----
+
+async function submitBegel() {
+  const panjang     = parseFloat(document.getElementById('begel-panjang_cm')?.value);
+  const lebar       = parseFloat(document.getElementById('begel-lebar_cm')?.value);
+  const diameter    = parseInt(document.getElementById('begel-diameter')?.value);
+  const jarak       = parseFloat(document.getElementById('begel-jarak_cm')?.value);
+  const tinggi      = parseFloat(document.getElementById('begel-tinggi_cm')?.value);
+  const jml_kolom   = parseInt(document.getElementById('begel-jumlah_kolom')?.value);
+  const panjang_besi= parseFloat(document.getElementById('begel-panjang_besi')?.value);
+
+  if ([panjang,lebar,diameter,jarak,tinggi,jml_kolom,panjang_besi].some(isNaN) ||
+      [panjang,lebar,jarak,tinggi,jml_kolom,panjang_besi].some(v => v <= 0)) {
+    showToast('Lengkapi semua input dengan nilai yang valid.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_begel', {
+    token: APP_STATE.token,
+    panjang_cm: panjang, lebar_cm: lebar, diameter_besi: diameter,
+    jarak_begel_cm: jarak, tinggi_cm: tinggi,
+    jumlah_kolom: jml_kolom, panjang_besi_m: panjang_besi
+  });
+  showCalcResult('result-calc-begel', res, 'Begel');
+}
+function resetBegel() {
+  ['begel-panjang_cm','begel-lebar_cm','begel-jarak_cm','begel-tinggi_cm',
+   'begel-jumlah_kolom','begel-panjang_besi'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-begel');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitKolom() {
+  const ukuran     = parseFloat(document.getElementById('kolom-ukuran')?.value);
+  const diameter   = parseInt(document.getElementById('kolom-diameter')?.value);
+  const jml_besi   = parseInt(document.getElementById('kolom-jumlah_besi')?.value);
+  const tinggi     = parseFloat(document.getElementById('kolom-tinggi_m')?.value);
+  const jml_kolom  = parseInt(document.getElementById('kolom-jumlah_kolom')?.value);
+  const pjg_besi   = parseFloat(document.getElementById('kolom-panjang_besi')?.value);
+
+  if ([ukuran,diameter,jml_besi,tinggi,jml_kolom,pjg_besi].some(isNaN) ||
+      [ukuran,jml_besi,tinggi,jml_kolom,pjg_besi].some(v => v <= 0)) {
+    showToast('Lengkapi semua input dengan nilai yang valid.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_kolom', {
+    token: APP_STATE.token,
+    ukuran_kolom_cm: ukuran, diameter_besi: diameter,
+    jumlah_besi_per_kolom: jml_besi, tinggi_kolom_m: tinggi,
+    jumlah_kolom: jml_kolom, panjang_besi_m: pjg_besi
+  });
+  showCalcResult('result-calc-kolom', res, 'Kolom');
+}
+function resetKolom() {
+  ['kolom-ukuran','kolom-jumlah_besi','kolom-tinggi_m','kolom-jumlah_kolom','kolom-panjang_besi'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-kolom');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitBeton() {
+  const tipe    = document.getElementById('beton-tipe')?.value;
+  const panjang = parseFloat(document.getElementById('beton-panjang')?.value);
+  const lebar   = parseFloat(document.getElementById('beton-lebar')?.value);
+  const tinggi  = parseFloat(document.getElementById('beton-tinggi')?.value);
+  const jumlah  = parseInt(document.getElementById('beton-jumlah')?.value);
+
+  if (!tipe || [panjang,lebar,tinggi,jumlah].some(isNaN) ||
+               [panjang,lebar,tinggi,jumlah].some(v => v <= 0)) {
+    showToast('Lengkapi semua input dengan nilai yang valid.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_beton', {
+    token: APP_STATE.token,
+    tipe, panjang_cm: panjang, lebar_cm: lebar, tinggi_cm: tinggi, jumlah
+  });
+  showCalcResult('result-calc-beton', res, 'Beton');
+}
+function resetBeton() {
+  ['beton-panjang','beton-lebar','beton-tinggi','beton-jumlah'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-beton');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitBekisting() {
+  const tipe    = document.getElementById('bekisting-tipe')?.value;
+  const panjang = parseFloat(document.getElementById('bekisting-panjang')?.value);
+  const jumlah  = parseInt(document.getElementById('bekisting-jumlah')?.value);
+  const sisiEls = document.querySelectorAll('#bekisting-sisi-rows .sisi-input');
+  const sisi    = Array.from(sisiEls).map(el => parseFloat(el.value)).filter(v => !isNaN(v) && v > 0);
+
+  if (!tipe || isNaN(panjang) || panjang <= 0 || isNaN(jumlah) || jumlah <= 0) {
+    showToast('Lengkapi tipe, panjang, dan jumlah elemen.', 'error', 'Validasi'); return;
+  }
+  if (sisi.length === 0) {
+    showToast('Tambahkan minimal satu dimensi sisi.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_bekisting', {
+    token: APP_STATE.token,
+    tipe, panjang_m: panjang, jumlah, sisi: JSON.stringify(sisi)
+  });
+  showCalcResult('result-calc-bekisting', res, 'Bekisting');
+}
+function resetBekisting() {
+  const p = document.getElementById('bekisting-panjang'); if (p) p.value = '';
+  const j = document.getElementById('bekisting-jumlah');  if (j) j.value = '';
+  const rows = document.getElementById('bekisting-sisi-rows');
+  if (rows) rows.innerHTML = `
+    <div class="sisi-row input-row" data-idx="0">
+      <input type="number" class="form-input sisi-input" placeholder="Lebar sisi 1" min="0" step="0.1">
+      <button class="btn btn-icon btn-danger" onclick="removeSisiRow(this)">&#10005;</button>
+    </div>`;
+  const r = document.getElementById('result-calc-bekisting');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitBata() {
+  const panjang     = parseFloat(document.getElementById('bata-panjang')?.value);
+  const tinggi      = parseFloat(document.getElementById('bata-tinggi')?.value);
+  const tebal       = document.getElementById('bata-tebal')?.value;
+  const jml_lubang  = parseInt(document.getElementById('bata-jumlah_lubang')?.value);
+  const luas_lubang = parseFloat(document.getElementById('bata-luas_lubang')?.value);
+
+  if ([panjang,tinggi].some(v => isNaN(v) || v <= 0)) {
+    showToast('Panjang dan tinggi harus diisi dengan benar.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_bata', {
+    token: APP_STATE.token,
+    panjang_m: panjang, tinggi_m: tinggi, tebal_pasangan: tebal,
+    jumlah_lubang: jml_lubang || 0, luas_lubang_m2: luas_lubang || 0
+  });
+  showCalcResult('result-calc-bata', res, 'Bata');
+}
+function resetBata() {
+  ['bata-panjang','bata-tinggi','bata-jumlah_lubang','bata-luas_lubang'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-bata');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitCat() {
+  const panjang     = parseFloat(document.getElementById('cat-panjang')?.value);
+  const tinggi      = parseFloat(document.getElementById('cat-tinggi')?.value);
+  const lapis       = parseInt(document.getElementById('cat-lapis')?.value);
+  const jenis       = document.getElementById('cat-jenis')?.value;
+  const jml_lubang  = parseInt(document.getElementById('cat-jumlah_lubang')?.value);
+  const luas_lubang = parseFloat(document.getElementById('cat-luas_lubang')?.value);
+
+  if ([panjang,tinggi].some(v => isNaN(v) || v <= 0)) {
+    showToast('Panjang dan tinggi harus diisi dengan benar.', 'error', 'Validasi'); return;
+  }
+  if (isNaN(lapis) || lapis < 1) {
+    showToast('Jumlah lapisan minimal 1.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_cat', {
+    token: APP_STATE.token,
+    panjang_m: panjang, tinggi_m: tinggi, jumlah_lapis: lapis,
+    jenis_cat: jenis, jumlah_lubang: jml_lubang || 0,
+    luas_lubang_m2: luas_lubang || 0
+  });
+  showCalcResult('result-calc-cat', res, 'Cat');
+}
+function resetCat() {
+  ['cat-panjang','cat-tinggi','cat-lapis','cat-jumlah_lubang','cat-luas_lubang'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-cat');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitPondasi() {
+  const tipe        = document.getElementById('pondasi-tipe')?.value;
+  const lebar_atas  = parseFloat(document.getElementById('pondasi-lebar_atas')?.value);
+  const lebar_bawah = parseFloat(document.getElementById('pondasi-lebar_bawah')?.value);
+  const tinggi      = parseFloat(document.getElementById('pondasi-tinggi')?.value);
+  const panjang     = parseFloat(document.getElementById('pondasi-panjang')?.value);
+
+  if ([lebar_atas,lebar_bawah,tinggi,panjang].some(v => isNaN(v) || v <= 0)) {
+    showToast('Lengkapi semua dimensi pondasi.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_pondasi', {
+    token: APP_STATE.token,
+    tipe, lebar_atas_cm: lebar_atas, lebar_bawah_cm: lebar_bawah,
+    tinggi_cm: tinggi, panjang_total_m: panjang
+  });
+  showCalcResult('result-calc-pondasi', res, 'Pondasi');
+}
+function resetPondasi() {
+  ['pondasi-lebar_atas','pondasi-lebar_bawah','pondasi-tinggi','pondasi-panjang'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-pondasi');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitBaja() {
+  const panjang  = parseFloat(document.getElementById('baja-panjang')?.value);
+  const lebar    = parseFloat(document.getElementById('baja-lebar')?.value);
+  const sudut    = parseFloat(document.getElementById('baja-sudut')?.value);
+  const jarak_kk = parseFloat(document.getElementById('baja-jarak_kk')?.value);
+  const genteng  = document.getElementById('baja-genteng')?.value;
+
+  if ([panjang,lebar,sudut,jarak_kk].some(v => isNaN(v) || v <= 0)) {
+    showToast('Lengkapi semua dimensi rangka atap.', 'error', 'Validasi'); return;
+  }
+  if (sudut < 10 || sudut > 60) {
+    showToast('Sudut atap sebaiknya antara 10° – 60°.', 'warning', 'Perhatian'); return;
+  }
+
+  const res = await api('calc_baja', {
+    token: APP_STATE.token,
+    panjang_m: panjang, lebar_m: lebar, sudut_atap: sudut,
+    jarak_kuda_kuda_m: jarak_kk, jenis_genteng: genteng
+  });
+  showCalcResult('result-calc-baja', res, 'Rangka Atap Baja');
+}
+function resetBaja() {
+  ['baja-panjang','baja-lebar','baja-sudut','baja-jarak_kk'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-baja');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+async function submitGenteng() {
+  const panjang = parseFloat(document.getElementById('genteng-panjang')?.value);
+  const lebar   = parseFloat(document.getElementById('genteng-lebar')?.value);
+  const sudut   = parseFloat(document.getElementById('genteng-sudut')?.value);
+  const jenis   = document.getElementById('genteng-jenis')?.value;
+  const sisi    = parseInt(document.getElementById('genteng-sisi')?.value);
+
+  if ([panjang,lebar,sudut].some(v => isNaN(v) || v <= 0) || isNaN(sisi) || sisi < 1) {
+    showToast('Lengkapi semua data genteng.', 'error', 'Validasi'); return;
+  }
+
+  const res = await api('calc_genteng', {
+    token: APP_STATE.token,
+    panjang_m: panjang, lebar_m: lebar, sudut_atap: sudut,
+    jenis_genteng: jenis, jumlah_sisi: sisi
+  });
+  showCalcResult('result-calc-genteng', res, 'Genteng');
+}
+function resetGenteng() {
+  ['genteng-panjang','genteng-lebar','genteng-sudut','genteng-sisi'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
+  });
+  const r = document.getElementById('result-calc-genteng');
+  if (r) r.innerHTML = '<div class="card-body"><div class="empty-state"><div class="empty-icon">&#128290;</div><p>Isi formulir dan tekan <strong>Hitung</strong>.</p></div></div>';
+}
+
+
+// ============================================================
+// SECTION 8: PROJECT MANAGEMENT
+// ============================================================
+
+/**
+ * Load all projects and render them into #projects-list grid
+ * and also refresh the active-project dropdown.
+ */
+async function loadProjects() {
+  const res = await api('get_projects', { token: APP_STATE.token });
+  const listEl = document.getElementById('projects-list');
+
+  if (!res || !res.success) {
+    if (listEl) listEl.innerHTML = '<p class="text-muted">Gagal memuat proyek.</p>';
+    return;
+  }
+
+  const projects = res.projects || [];
+
+  // Refresh dropdown
+  const select = document.getElementById('active-project-select');
+  if (select) {
+    select.innerHTML = '<option value="">— Pilih Proyek —</option>';
+    projects.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      if (APP_STATE.activeProject === p.id) opt.selected = true;
+      select.appendChild(opt);
+    });
+  }
+
+  // Render project cards
+  if (!listEl) return;
+  if (projects.length === 0) {
+    listEl.innerHTML = `
+      <div class="empty-state full-width">
+        <div class="empty-icon">&#128193;</div>
+        <p>Belum ada proyek. Buat proyek baru di atas.</p>
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = projects.map(p => `
+    <div class="project-card card ${APP_STATE.activeProject === p.id ? 'card-active' : ''}">
+      <div class="card-body">
+        <div class="project-header">
+          <h4 class="project-name">${escapeHtml(p.name)}</h4>
+          <span class="project-badge">${escapeHtml(p.status || 'aktif')}</span>
+        </div>
+        <p class="project-desc text-muted">${escapeHtml(p.description || '—')}</p>
+        <div class="project-meta">
+          <span>&#128197; ${formatDate(p.created_at)}</span>
+          <span>&#128100; ${escapeHtml(p.owner || '—')}</span>
+        </div>
+        <div class="project-actions btn-group mt-2">
+          <button class="btn btn-sm btn-outline" onclick="setActiveProject('${p.id}')">
+            ${APP_STATE.activeProject === p.id ? '&#9989; Aktif' : '&#8594; Pilih'}
+          </button>
+          <button class="btn btn-sm btn-danger" onclick="deleteProject('${p.id}')">
+            &#128465; Hapus
+          </button>
+        </div>
+      </div>
+    </div>`).join('');
+}
+
+/**
+ * Set a project as the currently active project.
+ * @param {string} id - Project ID.
+ */
+function setActiveProject(id) {
+  APP_STATE.activeProject = id;
+  const select = document.getElementById('active-project-select');
+  if (select) select.value = id;
+  loadProjects(); // Re-render to update highlight
+  showToast('Proyek aktif berhasil diubah.', 'success', 'Proyek');
+}
+
+/**
+ * Submit the new-project form via modal.
+ */
+async function submitProject() {
+  const name = document.getElementById('project-name')?.value.trim();
+  const desc = document.getElementById('project-desc')?.value.trim();
+
+  if (!name) { showToast('Nama proyek tidak boleh kosong.', 'error', 'Validasi'); return; }
+
+  const res = await api('save_project', {
+    token: APP_STATE.token,
+    name, description: desc
+  });
+
+  if (res && res.success) {
+    showToast('Proyek berhasil disimpan.', 'success', 'Proyek');
+    closeModal('modal-project');
+    document.getElementById('project-name').value = '';
+    document.getElementById('project-desc').value = '';
+    await loadProjects();
+  } else {
+    showToast(res?.error || 'Gagal menyimpan proyek.', 'error', 'Proyek');
+  }
+}
+
+/**
+ * Delete a project after confirmation.
+ * @param {string} id - Project ID.
+ */
+async function deleteProject(id) {
+  if (!confirmDialog('Hapus proyek ini? Semua data terkait akan dihapus.')) return;
+
+  const res = await api('delete_project', { token: APP_STATE.token, project_id: id });
+
+  if (res && res.success) {
+    if (APP_STATE.activeProject === id) APP_STATE.activeProject = null;
+    showToast('Proyek berhasil dihapus.', 'success', 'Proyek');
+    await loadProjects();
+  } else {
+    showToast(res?.error || 'Gagal menghapus proyek.', 'error', 'Proyek');
+  }
+}
+
+/**
+ * Show a modal overlay by ID.
+ * @param {string} id - Modal element ID.
+ */
+function openModal(id) {
+  const modal = document.getElementById(id);
+  if (modal) {
+    modal.classList.remove('hidden');
+    modal.setAttribute('aria-hidden', 'false');
+  }
+}
+
+/**
+ * Hide a modal overlay by ID.
+ * @param {string} id - Modal element ID.
+ */
+function closeModal(id) {
+  const modal = document.getElementById(id);
+  if (modal) {
+    modal.classList.add('hidden');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+}
+
+
+// ============================================================
+// SECTION 9: INVENTORY
+// ============================================================
+
+/**
+ * Load inventory items and render them into #inventory-tbody.
+ */
+async function loadInventory() {
+  const res = await api('get_inventory', {
+    token: APP_STATE.token,
+    project_id: APP_STATE.activeProject || ''
+  });
+
+  const tbody = document.getElementById('inventory-tbody');
+  if (!tbody) return;
+
+  if (!res || !res.success) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Gagal memuat inventaris.</td></tr>';
+    return;
+  }
+
+  const items = res.items || [];
+
+  if (items.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Belum ada item inventaris.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = items.map((item, idx) => `
+    <tr>
+      <td>${idx + 1}</td>
+      <td>${escapeHtml(item.name)}</td>
+      <td>${escapeHtml(item.category || '—')}</td>
+      <td>${item.qty} ${escapeHtml(item.unit || '')}</td>
+      <td>${formatRupiah(item.price_per_unit)}</td>
+      <td>${formatRupiah(item.qty * item.price_per_unit)}</td>
+      <td>
+        <button class="btn btn-sm btn-danger" onclick="deleteInventoryItem('${item.id}')">
+          &#128465;
+        </button>
+      </td>
+    </tr>`).join('');
+}
+
+/**
+ * Submit a new inventory item.
+ */
+async function submitInventory() {
+  const name     = document.getElementById('inv-name')?.value.trim();
+  const category = document.getElementById('inv-category')?.value.trim();
+  const qty      = parseFloat(document.getElementById('inv-qty')?.value);
+  const unit     = document.getElementById('inv-unit')?.value.trim();
+  const price    = parseFloat(document.getElementById('inv-price')?.value);
+
+  if (!name) { showToast('Nama item tidak boleh kosong.', 'error', 'Validasi'); return; }
+  if (isNaN(qty) || qty <= 0) { showToast('Kuantitas harus lebih dari 0.', 'error', 'Validasi'); return; }
+  if (isNaN(price) || price < 0) { showToast('Harga satuan tidak valid.', 'error', 'Validasi'); return; }
+
+  const res = await api('save_inventory', {
+    token: APP_STATE.token,
+    project_id: APP_STATE.activeProject || '',
+    name, category, qty, unit, price_per_unit: price
+  });
+
+  if (res && res.success) {
+    showToast('Item berhasil disimpan.', 'success', 'Inventaris');
+    closeModal('modal-inventory');
+    // Clear form
+    ['inv-name','inv-category','inv-qty','inv-unit','inv-price'].forEach(id => {
+      const el = document.getElementById(id); if (el) el.value = '';
+    });
+    await loadInventory();
+  } else {
+    showToast(res?.error || 'Gagal menyimpan item.', 'error', 'Inventaris');
+  }
+}
+
+/**
+ * Delete an inventory item after confirmation.
+ * @param {string} id - Inventory item ID.
+ */
+async function deleteInventoryItem(id) {
+  if (!confirmDialog('Hapus item inventaris ini?')) return;
+
+  const res = await api('delete_inventory', { token: APP_STATE.token, item_id: id });
+
+  if (res && res.success) {
+    showToast('Item berhasil dihapus.', 'success', 'Inventaris');
+    await loadInventory();
+  } else {
+    showToast(res?.error || 'Gagal menghapus item.', 'error', 'Inventaris');
+  }
+}
+
+// ============================================================
+// SECTION 10: REPORTS
+// ============================================================
+
+/**
+ * Load and render a report for a given period.
+ * @param {string} period - 'week' | 'month' | 'year'
+ * @param {HTMLElement|null} btn - The button that was clicked (for active state).
+ */
+async function loadReport(period, btn) {
+  // Update active button state
+  if (btn) {
+    document.querySelectorAll('.report-period-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+
+  const res = await api('get_report', {
+    token: APP_STATE.token,
+    period,
+    project_id: APP_STATE.activeProject || ''
+  });
+
+  const summaryEl = document.getElementById('report-summary');
+  const tableEl   = document.getElementById('report-tbody');
+
+  if (!res || !res.success) {
+    if (summaryEl) summaryEl.innerHTML = '<p class="text-muted">Gagal memuat laporan.</p>';
+    return;
+  }
+
+  // --- Summary cards / bar chart ---
+  if (summaryEl) {
+    const stats = res.stats || {};
+    const maxVal = Math.max(...Object.values(stats).map(Number).filter(v => !isNaN(v)), 1);
+
+    summaryEl.innerHTML = Object.entries(stats).map(([label, value]) => {
+      const pct = Math.round((Number(value) / maxVal) * 100);
+      return `
+        <div class="report-stat-card">
+          <div class="stat-label">${escapeHtml(label)}</div>
+          <div class="stat-bar-track">
+            <div class="stat-bar-fill" style="width: ${pct}%"></div>
+          </div>
+          <div class="stat-value">${typeof value === 'number' ? formatRupiah(value) : escapeHtml(String(value))}</div>
+        </div>`;
+    }).join('') || '<p class="text-muted">Tidak ada data.</p>';
+  }
+
+  // --- Detail table ---
+  if (tableEl) {
+    const rows = res.rows || [];
+    if (rows.length === 0) {
+      tableEl.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Tidak ada data untuk periode ini.</td></tr>';
+      return;
+    }
+    tableEl.innerHTML = rows.map((row, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${formatDate(row.date)}</td>
+        <td>${escapeHtml(row.category || '—')}</td>
+        <td>${escapeHtml(row.description || '—')}</td>
+        <td>${formatRupiah(row.amount)}</td>
+        <td><span class="badge badge-${row.type === 'income' ? 'success' : 'danger'}">${escapeHtml(row.type || '—')}</span></td>
+      </tr>`).join('');
+  }
+}
+
+
+// ============================================================
+// SECTION 11: USER MANAGEMENT (Admin)
+// ============================================================
+
+/**
+ * Load all users and render them into #users-tbody.
+ */
+async function loadUsers() {
+  const res = await api('get_users', { token: APP_STATE.token });
+  const tbody = document.getElementById('users-tbody');
+  if (!tbody) return;
+
+  if (!res || !res.success) {
+    tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Gagal memuat pengguna.</td></tr>';
+    return;
+  }
+
+  const users = res.users || [];
+
+  if (users.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Belum ada pengguna.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = users.map((u, idx) => `
+    <tr>
+      <td>${idx + 1}</td>
+      <td>
+        <div class="user-info">
+          <div class="user-avatar-sm">${(u.username || 'U')[0].toUpperCase()}</div>
+          <span>${escapeHtml(u.username)}</span>
+        </div>
+      </td>
+      <td>${escapeHtml(u.email || '—')}</td>
+      <td>
+        <select class="form-input form-input-sm role-select"
+                onchange="updateRole('${u.id}', this.value)"
+                ${u.id === APP_STATE.user?.id ? 'disabled' : ''}>
+          <option value="user"  ${u.role === 'user'  ? 'selected' : ''}>User</option>
+          <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
+        </select>
+      </td>
+      <td>
+        <button class="btn btn-sm btn-danger"
+                onclick="deleteUser('${u.id}')"
+                ${u.id === APP_STATE.user?.id ? 'disabled' : ''}>
+          &#128465; Hapus
+        </button>
+      </td>
+    </tr>`).join('');
+}
+
+/**
+ * Update a user's role.
+ * @param {string} userId  - Target user ID.
+ * @param {string} newRole - New role: 'user' | 'admin'.
+ */
+async function updateRole(userId, newRole) {
+  const res = await api('update_user_role', {
+    token: APP_STATE.token,
+    user_id: userId,
+    role: newRole
+  });
+
+  if (res && res.success) {
+    showToast('Role pengguna berhasil diperbarui.', 'success', 'Manajemen Pengguna');
+  } else {
+    showToast(res?.error || 'Gagal mengubah role.', 'error', 'Manajemen Pengguna');
+    await loadUsers(); // Revert select state
+  }
+}
+
+/**
+ * Delete a user account after confirmation.
+ * @param {string} userId - Target user ID.
+ */
+async function deleteUser(userId) {
+  if (userId === APP_STATE.user?.id) {
+    showToast('Anda tidak dapat menghapus akun sendiri.', 'warning', 'Manajemen Pengguna');
+    return;
+  }
+  if (!confirmDialog('Hapus pengguna ini secara permanen?')) return;
+
+  const res = await api('delete_user', { token: APP_STATE.token, user_id: userId });
+
+  if (res && res.success) {
+    showToast('Pengguna berhasil dihapus.', 'success', 'Manajemen Pengguna');
+    await loadUsers();
+  } else {
+    showToast(res?.error || 'Gagal menghapus pengguna.', 'error', 'Manajemen Pengguna');
+  }
+}
+
+// ============================================================
+// SECTION 12: DASHBOARD
+// ============================================================
+
+/**
+ * Load dashboard statistics and render them with animated counters.
+ */
+async function loadDashboard() {
+  const res = await api('get_dashboard', { token: APP_STATE.token });
+
+  if (!res || !res.success) return;
+
+  const stats = res.stats || {};
+
+  // Map stat keys to their corresponding element IDs
+  const statMap = {
+    total_projects:   'stat-projects',
+    total_items:      'stat-items',
+    total_value:      'stat-value',
+    active_users:     'stat-users',
+    calculations_today: 'stat-calcs'
+  };
+
+  Object.entries(statMap).forEach(([key, elId]) => {
+    const el = document.getElementById(elId);
+    if (el && stats[key] !== undefined) {
+      animateCounter(el, Number(stats[key]));
+    }
+  });
+
+  // Recent activity list
+  const activityEl = document.getElementById('recent-activity');
+  if (activityEl && res.recent) {
+    const activities = res.recent || [];
+    activityEl.innerHTML = activities.length === 0
+      ? '<li class="activity-empty text-muted">Belum ada aktivitas terbaru.</li>'
+      : activities.map(a => `
+          <li class="activity-item">
+            <span class="activity-icon">${a.icon || '&#9679;'}</span>
+            <div class="activity-content">
+              <span class="activity-text">${escapeHtml(a.text)}</span>
+              <span class="activity-time text-muted">${formatDate(a.time)}</span>
+            </div>
+          </li>`).join('');
+  }
+}
+
+/**
+ * Animate a numeric counter element from 0 to the target value.
+ * @param {HTMLElement} el     - The element whose textContent will be updated.
+ * @param {number}      target - Final numeric value.
+ */
+function animateCounter(el, target) {
+  const duration = 1200; // ms
+  const steps    = 40;
+  const stepTime = Math.floor(duration / steps);
+  let   current  = 0;
+
+  const isRupiah = el.dataset.format === 'rupiah';
+
+  const timer = setInterval(() => {
+    current += target / steps;
+    if (current >= target) {
+      current = target;
+      clearInterval(timer);
+    }
+    el.textContent = isRupiah
+      ? formatRupiah(Math.floor(current))
+      : Math.floor(current).toLocaleString('id-ID');
+  }, stepTime);
+}
+
+
+// ============================================================
+// SECTION 13: UI HELPERS
+// ============================================================
+
+// ---- Toast Notifications ----
+
+/** @type {number} Running counter for unique toast IDs */
+let _toastCounter = 0;
+
+/**
+ * Display a toast notification that auto-dismisses after 4 seconds.
+ * @param {string} message - Body text of the toast.
+ * @param {'success'|'error'|'warning'|'info'} [type='info'] - Visual variant.
+ * @param {string} [title=''] - Optional bold title line.
+ */
+function showToast(message, type = 'info', title = '') {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  const icons = { success: '&#9989;', error: '&#10060;', warning: '&#9888;&#65039;', info: '&#8505;&#65039;' };
+  const id    = 'toast-' + (++_toastCounter);
+
+  const toast = document.createElement('div');
+  toast.id        = id;
+  toast.className = `toast toast-${type} toast-enter`;
+  toast.innerHTML = `
+    <span class="toast-icon">${icons[type] || icons.info}</span>
+    <div class="toast-body">
+      ${title ? `<strong class="toast-title">${escapeHtml(title)}</strong>` : ''}
+      <span class="toast-message">${escapeHtml(message)}</span>
+    </div>
+    <button class="toast-close" onclick="dismissToast('${id}')" aria-label="Tutup">&#10005;</button>`;
+
+  container.appendChild(toast);
+
+  // Trigger enter animation
+  requestAnimationFrame(() => toast.classList.remove('toast-enter'));
+
+  // Auto-dismiss after 4 s
+  setTimeout(() => dismissToast(id), 4000);
+}
+
+/**
+ * Remove a toast element with a slide-out animation.
+ * @param {string} id - Toast element ID.
+ */
+function dismissToast(id) {
+  const toast = document.getElementById(id);
+  if (!toast) return;
+  toast.classList.add('toast-exit');
+  toast.addEventListener('animationend', () => toast.remove(), { once: true });
+  // Fallback removal
+  setTimeout(() => toast.remove(), 500);
+}
+
+// ---- Sidebar ----
+
+/**
+ * Toggle the sidebar collapsed state on mobile.
+ */
+function toggleSidebar() {
+  const sidebar   = document.getElementById('sidebar');
+  const backdrop  = document.getElementById('sidebar-backdrop');
+  if (!sidebar) return;
+
+  const isCollapsed = sidebar.classList.toggle('collapsed');
+  if (backdrop) backdrop.classList.toggle('hidden', isCollapsed);
+}
+
+// ---- User Menu ----
+
+/**
+ * Toggle the user dropdown menu visibility.
+ */
+function toggleUserMenu() {
+  const menu = document.getElementById('user-menu');
+  if (menu) menu.classList.toggle('hidden');
+}
+
+// Close user menu when clicking outside
+document.addEventListener('click', (e) => {
+  const menu   = document.getElementById('user-menu');
+  const trigger = document.getElementById('user-menu-trigger');
+  if (menu && !menu.classList.contains('hidden')) {
+    if (!menu.contains(e.target) && !(trigger && trigger.contains(e.target))) {
+      menu.classList.add('hidden');
+    }
+  }
+});
+
+// Close modals when clicking the overlay background
+document.addEventListener('click', (e) => {
+  if (e.target.classList.contains('modal-overlay')) {
+    const modal = e.target.closest('.modal');
+    if (modal) closeModal(modal.id);
+  }
+});
+
+// ---- Print ----
+
+/** Print the current page result. */
+function printResult() {
+  window.print();
+}
+
+// ---- Formatters ----
+
+/**
+ * Format a number as Indonesian Rupiah currency.
+ * @param {number|string} n - Numeric value.
+ * @returns {string} e.g. "Rp 1.234.567"
+ */
+function formatRupiah(n) {
+  const num = Number(n);
+  if (isNaN(num)) return 'Rp 0';
+  return 'Rp ' + Math.floor(num).toLocaleString('id-ID');
+}
+
+/**
+ * Format an ISO date string into a human-readable Indonesian date.
+ * @param {string} iso - ISO 8601 date string.
+ * @returns {string} e.g. "12 Mei 2025, 14:30"
+ */
+function formatDate(iso) {
+  if (!iso) return '—';
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const months = [
+      'Jan','Feb','Mar','Apr','Mei','Jun',
+      'Jul','Agt','Sep','Okt','Nov','Des'
+    ];
+    const dd  = String(d.getDate()).padStart(2, '0');
+    const mon = months[d.getMonth()];
+    const yy  = d.getFullYear();
+    const hh  = String(d.getHours()).padStart(2, '0');
+    const mm  = String(d.getMinutes()).padStart(2, '0');
+    return `${dd} ${mon} ${yy}, ${hh}:${mm}`;
+  } catch {
+    return iso;
+  }
+}
+
+/**
+ * Escape special HTML characters to prevent XSS.
+ * @param {string} str - Raw input string.
+ * @returns {string} HTML-safe string.
+ */
+function escapeHtml(str) {
+  if (str == null) return '';
+  return String(str)
+    .replace(/&/g,  '&amp;')
+    .replace(/</g,  '&lt;')
+    .replace(/>/g,  '&gt;')
+    .replace(/"/g,  '&quot;')
+    .replace(/'/g,  '&#39;');
+}
+
+/**
+ * Show a browser confirm dialog.
+ * @param {string} msg - Confirmation message.
+ * @returns {boolean}
+ */
+function confirmDialog(msg) {
+  return window.confirm(msg);
+}
+
+// ============================================================
+// SECTION 14: PWA SERVICE WORKER REGISTRATION
+// ============================================================
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Service worker registration failed — silently ignore in GAS context.
+    });
+  });
+}
+</script>
